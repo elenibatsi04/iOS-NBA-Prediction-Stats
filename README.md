@@ -1,14 +1,18 @@
 # NBA Player Stat Quantile Predictor
 
-An end-to-end machine learning pipeline that forecasts NBA player **Points (`PTS`)**, **Rebounds (`REB`)**, **Assists (`AST`)**, **3-Pointers Made (`FG3M`)**, **Turnovers (`TOV`)**, **Steals (`STL`)**, and **Blocks (`BLK`)** with 80% prediction intervals (`0.1` to `0.9` quantiles) and an interactive Streamlit explorer and a native iOS app.
+An end-to-end machine learning pipeline that forecasts NBA player **Points (`PTS`)**, **Rebounds (`REB`)**, **Assists (`AST`)**, **3-Pointers Made (`FG3M`)**, **Turnovers (`TOV`)**, **Steals (`STL`)**, and **Blocks (`BLK`)** with 80% prediction intervals (`0.1` to `0.9` quantiles) and an interactive Streamlit explorer and a native iOS app. Each player is projected against his team's **real next opponent** from the NBA schedule, and the app lists the coming games by date.
+
+![App: games](docs/app-games.png)
+![App: player projection](docs/app-player.png)
 
 ## Pipeline Architecture
 1. **`src/data.py`** — Downloads and caches historical NBA regular-season player game logs (`2017-18` through `2026-27`).
 2. **`src/features.py`** — Computes leak-free (`shift(1)`) rolling player averages (`3`, `10`, `25` games), per-minute efficiency rates, rest/back-to-back indicators, and opponent defensive baselines.
 3. **`src/train.py`** — Trains quantile regression models (`HistGradientBoostingRegressor` or `LightGBM`) using strict temporal train/validation splits.
 4. **`src/evaluate.py`** — Evaluates median MAE, pinball loss, and empirical 80% interval calibration.
-5. **`src/export.py`** — Projects every active rotation player's next game and writes `predictions.json` for the iOS app.
-6. **`app/streamlit_app.py`** — Interactive web UI to inspect player projections and recent game logs.
+5. **`src/schedule.py`** — Fetches the NBA schedule and finds each team's next game, with the real opponent and venue.
+6. **`src/export.py`** — Projects every active rotation player's next game against that opponent and writes `predictions.json` for the iOS app.
+7. **`app/streamlit_app.py`** — Interactive web UI to inspect player projections and recent game logs.
 
 ## Quickstart
 ```bash
@@ -24,18 +28,28 @@ streamlit run app/streamlit_app.py
 ```
 
 ## iOS app
-The model runs in Python; the app (SwiftUI, iOS 17+) renders the exported projections.
+The model runs in Python; the app (SwiftUI, iOS 17+) renders the exported projections. The main screen lists the coming games by date; tap a game for both teams' players, and a player for his full projection, 80% range and last 10 games.
 
 ```bash
 python -m src.train --backend sklearn --full   # train on all games for the app
-python -m src.export                           # writes ios/NBAStatPredictor/Resources/predictions.json
+python -m src.export                           # next 7 days of games; add --days 3 for a shorter window
+                                               # writes ios/NBAStatPredictor/Resources/predictions.json
 cd ios && brew install xcodegen && xcodegen generate && open NBAStatPredictor.xcodeproj
 ```
 No XcodeGen? Create a new iOS App in Xcode (SwiftUI, iOS 17), delete its generated Swift files, and drag in
 the contents of `ios/NBAStatPredictor/` (check "Copy items if needed" and your app target).
 
 To update projections without a new App Store build, host `predictions.json` anywhere with a public URL and paste it
-into the app's Settings (gear icon). Re-run `python -m src.export` daily (after `python -m src.data`/`src.features`)
-and upload the file.
+into the app's Settings (gear icon). `scripts/daily_update.sh` does the whole daily refresh (new games, features, weekly retraining, export, push). I schedule it
+with `launchd` on macOS.
 
 Note: For daily updates add https://raw.githubusercontent.com/elenibatsi04/iOS-NBA-Prediction-Stats/main/ios/NBAStatPredictor/Resources/predictions.json to the settings
+
+## Tests
+```bash
+python -m pytest
+```
+Covers the schedule parsing and checks that the opponent baseline comes from the real opponent and that features use only past games.
+
+## Data
+Game logs and the schedule come from NBA's public stats endpoints. This is a personal learning project and isn't affiliated with or endorsed by the NBA.
