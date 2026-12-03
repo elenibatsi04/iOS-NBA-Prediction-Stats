@@ -2,8 +2,14 @@
 
 An end-to-end machine learning pipeline that forecasts NBA player **Points (`PTS`)**, **Rebounds (`REB`)**, **Assists (`AST`)**, **3-Pointers Made (`FG3M`)**, **Turnovers (`TOV`)**, **Steals (`STL`)**, and **Blocks (`BLK`)** with 80% prediction intervals (`0.1` to `0.9` quantiles) and an interactive Streamlit explorer and a native iOS app. Each player is projected against his team's **real next opponent** from the NBA schedule, and the app lists the coming games by date.
 
-![App: games](docs/app-games.png)
-![App: player projection](docs/app-player.png)
+<img width="603" height="1311" alt="image" src="https://github.com/user-attachments/assets/d5b6a447-cb2e-4d90-82d3-781e4f1fb984" />
+
+<img width="603" height="1311" alt="image" src="https://github.com/user-attachments/assets/eddd717b-f9a6-4249-a805-9cd7f5c679e1" />
+
+<img width="603" height="1311" alt="image" src="https://github.com/user-attachments/assets/ae14c293-e121-4af0-94a7-af00f6336155" />
+
+
+
 
 ## Pipeline Architecture
 1. **`src/data.py`** — Downloads and caches historical NBA regular-season player game logs (`2017-18` through `2026-27`).
