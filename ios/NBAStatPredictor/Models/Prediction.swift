@@ -66,10 +66,28 @@ struct GameLine: Codable, Identifiable, Hashable {
     }
 }
 
+/// The team's next scheduled game.
+struct NextGame: Codable, Hashable {
+    let date: String          // "2026-12-04"
+    let opp: String
+    let home: Bool
+    let venue: String?
+
+    var shortDate: String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withFullDate]
+        guard let d = parser.date(from: date) else { return date }
+        return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    }
+
+    var label: String { "\(home ? "vs" : "@") \(opp) · \(shortDate)" }
+}
+
 struct Player: Codable, Identifiable, Hashable {
     let id: Int
     let name: String
     let team: String
+    let nextGame: NextGame?
     let projection: [String: QuantileSet]
     let recent: [GameLine]          // most recent first
 
@@ -91,6 +109,55 @@ struct PredictionFile: Codable {
     let assumptions: String?
     let stats: [String]
     let players: [Player]
+}
+
+/// One scheduled game, built from the players' next_game entries.
+struct Game: Identifiable, Hashable {
+    let id: String
+    let date: String
+    let home: String
+    let away: String
+    let venue: String?
+    let players: [Player]
+
+    static func == (lhs: Game, rhs: Game) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    var title: String { "\(away) @ \(home)" }
+
+    var shortDate: String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withFullDate]
+        guard let d = parser.date(from: date) else { return date }
+        return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    }
+
+    func players(for team: String) -> [Player] {
+        players.filter { $0.team == team }
+    }
+}
+
+extension PredictionFile {
+    /// Games in date order, each with the players projected for it.
+    var games: [Game] {
+        func teams(_ player: Player, _ next: NextGame) -> (home: String, away: String) {
+            next.home ? (player.team, next.opp) : (next.opp, player.team)
+        }
+        var grouped: [String: [Player]] = [:]
+        for player in players {
+            guard let next = player.nextGame else { continue }
+            let t = teams(player, next)
+            grouped["\(next.date)|\(t.home)|\(t.away)", default: []].append(player)
+        }
+        var result: [Game] = []
+        for (key, group) in grouped {
+            guard let next = group[0].nextGame else { continue }
+            let t = teams(group[0], next)
+            result.append(Game(id: key, date: next.date, home: t.home, away: t.away,
+                               venue: next.venue, players: group))
+        }
+        return result.sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+    }
 }
 
 func formatStat(_ value: Double) -> String {

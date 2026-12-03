@@ -1,16 +1,16 @@
 """Export next-game projections for every active rotation player to JSON.
 
-The iOS app reads this file (bundled + optionally refreshed from a URL), so the
-heavy models stay in Python and the phone only renders results.
+Each player is projected against his team's next scheduled opponent and venue,
+taken from the NBA schedule. The iOS app reads this file.
 
-    python -m src.export                       # uses the full-data bundle if present
-    python -m src.export --as-of 2026-11-21    # date of the games you care about
+    python -m src.export               # games in the next 7 days
+    python -m src.export --days 3
 """
 from __future__ import annotations
 
 import argparse
 import json
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -20,14 +20,14 @@ import pandas as pd
 from .config import MODEL_DIR, QUANTILES, ROOT, TARGETS
 from .data import load_logs
 from .features import build_features
+from .schedule import fetch_schedule, next_game_by_team, upcoming_games
 
 DEFAULT_OUT = ROOT / "ios" / "NBAStatPredictor" / "Resources" / "predictions.json"
 RECENT_GAMES = 10
 ACTIVE_WINDOW_DAYS = 21
 ASSUMPTIONS = (
-    "Opponent and venue for the next game are not known, so projections assume a "
-    "league-average opponent and average the home and away scenarios. Rest days "
-    "are measured from each player's last game to the as-of date."
+    "Each player is projected for his team's next scheduled game, using the real opponent "
+    "and venue. Injuries, rest decisions and lineup news are not known to the model."
 )
 
 
@@ -38,24 +38,33 @@ def _pick_bundle(backend: str, bundle_path: Path | None) -> Path:
     return full if full.exists() else MODEL_DIR / backend / "quantile_bundle.joblib"
 
 
-def _next_game_features(raw: pd.DataFrame, as_of: pd.Timestamp, active: pd.DataFrame):
-    """Append one placeholder 'future' game per active player and reuse build_features,
-    so the rolling windows include the player's most recent real game."""
+def _season_string(season_id: str) -> str:
+    year = int(season_id[1:])
+    return f"{year}-{(year + 1) % 100:02d}"
+
+
+def _next_game_features(raw: pd.DataFrame, active: pd.DataFrame, next_games: dict):
+    """Append one placeholder 'future' game per active player, against his team's real next
+    opponent, and reuse build_features so the rolling windows include his latest real game."""
+    teams = active["TEAM_ABBREVIATION"].tolist()
+    games = [next_games[t] for t in teams]
     fut = pd.DataFrame({
         "SEASON_ID": active["SEASON_ID"].values,
         "PLAYER_ID": active["PLAYER_ID"].values,
         "PLAYER_NAME": active["PLAYER_NAME"].values,
-        "TEAM_ABBREVIATION": active["TEAM_ABBREVIATION"].values,
-        "GAME_ID": "FUTURE_" + active["PLAYER_ID"].astype(str).values,
-        "GAME_DATE": as_of,
-        "MATCHUP": active["TEAM_ABBREVIATION"].values + " vs. UNK",
+        "TEAM_ABBREVIATION": teams,
+        # Shared by every player on that side of the game, so team-level features line up
+        "GAME_ID": ["FUTURE_" + g["game_id"] for g in games],
+        "GAME_DATE": pd.to_datetime([g["date"] for g in games]),
+        "MATCHUP": [f"{t} vs. {g['opp']}" if g["home"] else f"{t} @ {g['opp']}"
+                    for t, g in zip(teams, games)],
     })
     feats = build_features(pd.concat([raw, fut], ignore_index=True))
     is_future = feats["GAME_ID"].str.startswith("FUTURE_")
     return feats[~is_future], feats[is_future].copy()
 
 
-def build_payload(backend: str, bundle_path: Path | None, as_of: date | None) -> dict:
+def build_payload(backend: str, bundle_path: Path | None, days: int) -> dict:
     path = _pick_bundle(backend, bundle_path)
     bundle = joblib.load(path)
     missing = [t for t in TARGETS if t not in bundle["models"]]
@@ -68,29 +77,41 @@ def build_payload(backend: str, bundle_path: Path | None, as_of: date | None) ->
     raw = load_logs()
     raw["GAME_DATE"] = pd.to_datetime(raw["GAME_DATE"])
     last_date = raw["GAME_DATE"].max()
-    as_of_ts = max(pd.Timestamp(as_of or date.today()), last_date + pd.Timedelta(days=1))
+
+    season = _season_string(raw.loc[raw["GAME_DATE"] == last_date, "SEASON_ID"].iloc[0])
+    now = pd.Timestamp.now("UTC").tz_localize(None)
+    games = upcoming_games(fetch_schedule(season), now, days)
+    if not games:
+        raise SystemExit(f"No upcoming {season} regular-season games in the next {days} days.")
+    next_games = next_game_by_team(games)
+
+    unknown = set(next_games) - set(raw["TEAM_ABBREVIATION"])
+    if unknown:
+        raise SystemExit(f"Schedule team codes not found in your game logs: {sorted(unknown)}")
 
     last_game = raw.sort_values("GAME_DATE").groupby("PLAYER_ID").tail(1)
-    active = last_game[last_game["GAME_DATE"] >= last_date - pd.Timedelta(days=ACTIVE_WINDOW_DAYS)]
+    active = last_game[
+        (last_game["GAME_DATE"] >= last_date - pd.Timedelta(days=ACTIVE_WINDOW_DAYS))
+        & last_game["TEAM_ABBREVIATION"].isin(next_games)
+    ]
 
-    real, fut = _next_game_features(raw, as_of_ts, active)
+    real, fut = _next_game_features(raw, active, next_games)
 
-    # No opponent known: use the league-average of recent opponent baselines.
+    # Early in a season a team may have too few games for an opponent baseline: use the league average.
     opp_cols = [c for c in fut.columns if c.startswith("OPP_") and c.endswith("_ALLOWED_15")]
     recent_real = real[real["GAME_DATE"] >= last_date - pd.Timedelta(days=30)]
     for c in opp_cols:
-        fut[c] = recent_real[c].mean()
+        fut[c] = fut[c].fillna(recent_real[c].mean())
+    if fut.empty:
+        raise SystemExit("No rotation players found for the upcoming games.")
 
     cols = bundle["feature_cols"]
-    proj = {t: np.zeros((len(fut), len(QUANTILES))) for t in TARGETS}
-    for is_home in (0, 1):
-        X = fut[cols].copy()
-        X["IS_HOME"] = is_home
-        for t in TARGETS:
-            q = np.column_stack([bundle["models"][t][qq].predict(X) for qq in QUANTILES])
-            proj[t] += np.sort(q, axis=1) / 2  # sort fixes quantile crossing
+    X = fut[cols]
+    proj = {
+        t: np.sort(np.column_stack([bundle["models"][t][q].predict(X) for q in QUANTILES]), axis=1)
+        for t in TARGETS  # sort fixes quantile crossing
+    }
 
-    # Recent games (most recent first)
     ids = set(fut["PLAYER_ID"])
     recent = (
         raw[raw["PLAYER_ID"].isin(ids)]
@@ -113,10 +134,11 @@ def build_payload(backend: str, bundle_path: Path | None, as_of: date | None) ->
             }
             for t in TARGETS
         }
-        games = []
+        game = next_games[row["TEAM_ABBREVIATION"]]
+        recent_lines = []
         for _, g in recent_by_player.get(pid, pd.DataFrame()).iterrows():
             stats = {t: float(g[t]) for t in TARGETS if pd.notna(g[t])}
-            games.append({
+            recent_lines.append({
                 "date": g["GAME_DATE"].strftime("%Y-%m-%d"),
                 "opp": g["_opp"],
                 "home": bool(g["_home"]),
@@ -128,14 +150,18 @@ def build_payload(backend: str, bundle_path: Path | None, as_of: date | None) ->
             "id": pid,
             "name": row["PLAYER_NAME"],
             "team": row["TEAM_ABBREVIATION"],
+            "next_game": {
+                "date": game["date"], "opp": game["opp"],
+                "home": game["home"], "venue": game["arena"],
+            },
             "projection": projection,
-            "recent": games,
+            "recent": recent_lines,
         })
 
     players.sort(key=lambda p: p["name"])
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "as_of": as_of_ts.strftime("%Y-%m-%d"),
+        "as_of": min(g["date"] for g in games),
         "trained_through": bundle.get("trained_through"),
         "data_through": last_date.strftime("%Y-%m-%d"),
         "assumptions": ASSUMPTIONS,
@@ -148,11 +174,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["sklearn", "lightgbm"], default="sklearn")
     ap.add_argument("--bundle", type=Path, default=None)
-    ap.add_argument("--as-of", type=date.fromisoformat, default=None)
+    ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
 
-    payload = build_payload(args.backend, args.bundle, args.as_of)
+    payload = build_payload(args.backend, args.bundle, args.days)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, separators=(",", ":")))
     print(f"Wrote {len(payload['players'])} players to {args.out} "

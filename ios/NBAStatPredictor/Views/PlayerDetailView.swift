@@ -6,8 +6,19 @@ struct PlayerDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Next-game projection")
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Next-game projection")
+                        .font(.headline)
+                    if let game = player.nextGame {
+                        Text("\(player.team) \(game.label)")
+                            .font(.subheadline)
+                        if let venue = game.venue {
+                            Text(venue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Text("Number = median. Bar = 80% range (light) and middle 50% (dark). Dots = last games.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
