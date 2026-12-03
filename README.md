@@ -8,6 +8,7 @@ An end-to-end machine learning pipeline that forecasts NBA player **Points (`PTS
 
 <img width="603" height="1311" alt="image" src="https://github.com/user-attachments/assets/ae14c293-e121-4af0-94a7-af00f6336155" />
 
+<img width="603" height="1311" alt="image" src="https://github.com/user-attachments/assets/f97bf37f-7296-4cb7-9b70-eac58a167eef" />
 
 
 
