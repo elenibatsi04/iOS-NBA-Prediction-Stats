@@ -15,39 +15,39 @@ concurrency:
 
 jobs:
   refresh:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Runs on your Mac. GitHub's own servers get blocked by the NBA stats API.
+    runs-on: self-hosted
+    timeout-minutes: 90
 
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: pip
+          # Keep downloaded game logs between runs so only new games are fetched
+          clean: false
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Set up virtual environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet -r requirements.txt
 
       - name: Download new games
-        run: python -m src.data
+        run: .venv/bin/python -m src.data
 
       - name: Build features
-        run: python -m src.features
+        run: .venv/bin/python -m src.features
 
       - name: Train on all games
-        run: python -m src.train --backend sklearn --full
+        run: .venv/bin/python -m src.train --backend sklearn --full
 
       - name: Export predictions for the next 7 days
-        run: python -m src.export --days 7
+        run: .venv/bin/python -m src.export --days 7
 
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- data ios/NBAStatPredictor/Resources/predictions.json
+          git add -A -- ios/NBAStatPredictor/Resources/predictions.json
           if git diff --cached --quiet; then
             echo "Nothing new to commit."
           else
