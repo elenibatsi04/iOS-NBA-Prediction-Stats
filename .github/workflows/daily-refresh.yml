@@ -1,0 +1,57 @@
+name: Daily refresh
+
+on:
+  schedule:
+    # 07:00 UTC = 09:00 in Athens in winter. Last night's US games are final by then.
+    - cron: "0 7 * * *"
+  workflow_dispatch: # run it by hand from the Actions tab
+
+permissions:
+  contents: write # lets the job push the updated files to main
+
+concurrency:
+  group: daily-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download new games
+        run: python -m src.data
+
+      - name: Build features
+        run: python -m src.features
+
+      - name: Train on all games
+        run: python -m src.train --backend sklearn --full
+
+      - name: Export predictions for the next 7 days
+        run: python -m src.export --days 7
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- data ios/NBAStatPredictor/Resources/predictions.json
+          if git diff --cached --quiet; then
+            echo "Nothing new to commit."
+          else
+            git commit -m "Daily refresh $(date -u +%Y-%m-%d)"
+            git pull --rebase origin main
+            git push
+          fi
