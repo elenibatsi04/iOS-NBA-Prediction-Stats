@@ -29,12 +29,12 @@ jobs:
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
           PYTHON_BIN=$(command -v python3.12 || command -v python3.11 || command -v python3.10 || command -v python3)
           echo "Using Python: $PYTHON_BIN ($(arch -arm64 $PYTHON_BIN --version))"
-          if [ ! -d ".venv" ] || ! arch -arm64 .venv/bin/python -c 'import sys, platform; assert sys.version_info >= (3, 10) and platform.machine() == "arm64"' 2>/dev/null; then
+          if [ ! -d ".venv" ] || ! arch -arm64 .venv/bin/python -m pip --version >/dev/null 2>&1; then
             rm -rf .venv
             arch -arm64 "$PYTHON_BIN" -m venv .venv
           fi
-          arch -arm64 .venv/bin/pip install --upgrade pip --quiet
-          arch -arm64 .venv/bin/pip install --quiet -r requirements.txt nbainjuries
+          arch -arm64 .venv/bin/python -m pip install --upgrade pip --quiet
+          arch -arm64 .venv/bin/python -m pip install --quiet -r requirements.txt nbainjuries
 
       - name: Download injury report and update predictions
         run: |
