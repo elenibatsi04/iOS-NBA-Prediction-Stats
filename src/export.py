@@ -38,19 +38,33 @@ def _norm_name(name: str) -> str:
     return " ".join(ascii_str.lower().replace(".", "").split())
 
 
-def _load_latest_injuries() -> pd.DataFrame:
+def _load_latest_injuries(lookback_files: int = 24) -> pd.DataFrame:
     if not INJURY_DIR.exists():
         return pd.DataFrame()
-    csvs = sorted(INJURY_DIR.glob("*.csv"))
+    csvs = sorted(INJURY_DIR.glob("*.csv"))[-lookback_files:]
     if not csvs:
         return pd.DataFrame()
-    df = pd.read_csv(csvs[-1])
-    if "Player Name" not in df.columns or "Current Status" not in df.columns:
-        return pd.DataFrame()
-    # NBA injury reports format names as "Last, First" -> convert to "First Last"
+
     def flip_name(raw: str) -> str:
         parts = [p.strip() for p in str(raw).split(",", 1)]
         return f"{parts[1]} {parts[0]}" if len(parts) == 2 else parts[0]
+
+    frames = []
+    for path in csvs:
+        df = pd.read_csv(path)
+        if "Player Name" in df.columns and "Current Status" in df.columns:
+            df = df.copy()
+            df["_norm_name"] = df["Player Name"].apply(lambda s: _norm_name(flip_name(s)))
+            df["_status"] = df["Current Status"].astype(str).str.strip()
+            df["_game_date"] = pd.to_datetime(df.get("Game Date"), errors="coerce").dt.strftime("%Y-%m-%d")
+            frames.append(df[["_game_date", "_norm_name", "_status"]])
+
+    if not frames:
+        return pd.DataFrame()
+
+    combined = pd.concat(frames, ignore_index=True)
+    # Keep the latest reported status per player (preserves early games that dropped off later reports)
+    return combined.drop_duplicates(subset=["_norm_name"], keep="last")
 
     df = df.copy()
     df["_norm_name"] = df["Player Name"].apply(lambda s: _norm_name(flip_name(s)))
