@@ -33,22 +33,25 @@ jobs:
             rm -rf .venv
             arch -arm64 "$PYTHON_BIN" -m venv .venv
           fi
+          arch -arm64 .venv/bin/pip install --upgrade pip --quiet
           arch -arm64 .venv/bin/pip install --quiet -r requirements.txt nbainjuries
 
-      - name: Download injury report
+      - name: Download injury report and update predictions
         run: |
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
           arch -arm64 .venv/bin/python -m src.injuries
+          arch -arm64 .venv/bin/python -m src.export
 
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           [ -d data/injuries ] && git add data/injuries
+          [ -f ios/NBAStatPredictor/Resources/predictions.json ] && git add ios/NBAStatPredictor/Resources/predictions.json
           if git diff --cached --quiet; then
             echo "No new report."
           else
-            git commit -m "Injury report $(date -u +%Y-%m-%dT%H:%MZ)"
+            git commit -m "Injury report $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
             git pull --rebase origin main
             git push
           fi
