@@ -27,20 +27,16 @@ jobs:
       - name: Set up virtual environment
         run: |
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-          PYTHON_BIN=$(command -v python3.12 || command -v python3.11 || command -v python3.10 || command -v python3)
-          echo "Using Python: $PYTHON_BIN ($(arch -arm64 $PYTHON_BIN --version))"
-          if [ ! -d ".venv" ] || ! arch -arm64 .venv/bin/python -m pip --version >/dev/null 2>&1; then
-            rm -rf .venv
-            arch -arm64 "$PYTHON_BIN" -m venv .venv
-          fi
-          arch -arm64 .venv/bin/python -m pip install --upgrade pip --quiet
-          arch -arm64 .venv/bin/python -m pip install --quiet -r requirements.txt nbainjuries
+          rm -rf .venv
+          /opt/homebrew/bin/python3.12 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip --quiet
+          .venv/bin/python -m pip install --quiet -r requirements.txt nbainjuries
 
       - name: Download injury report and update predictions
         run: |
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-          arch -arm64 .venv/bin/python -m src.injuries
-          arch -arm64 .venv/bin/python -m src.export
+          .venv/bin/python -m src.injuries
+          .venv/bin/python -m src.export
 
       - name: Commit and push
         run: |
@@ -52,6 +48,6 @@ jobs:
             echo "No new report."
           else
             git commit -m "Injury report $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
-            git pull --rebase origin main
+            git pull --no-edit --rebase origin main
             git push
           fi
