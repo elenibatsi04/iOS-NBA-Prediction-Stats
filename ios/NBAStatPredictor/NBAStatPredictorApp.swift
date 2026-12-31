@@ -8,7 +8,6 @@ struct NBAStatPredictorApp: App {
         WindowGroup {
             GameListView()
                 .environment(store)
-                .task { await store.refresh() }
         }
     }
 }

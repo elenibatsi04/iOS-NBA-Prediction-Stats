@@ -41,6 +41,19 @@ struct QuantileSet: Codable, Hashable {
     let p90: Double
 }
 
+private enum DateParsing {
+    static let yyyyMMdd: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate]
+        return f
+    }()
+
+    static func format(_ raw: String, style: Date.FormatStyle) -> String {
+        guard let date = yyyyMMdd.date(from: raw) else { return raw }
+        return date.formatted(style)
+    }
+}
+
 struct GameLine: Codable, Identifiable, Hashable {
     let date: String          // "2026-11-18"
     let opp: String?
@@ -59,10 +72,7 @@ struct GameLine: Codable, Identifiable, Hashable {
     }
 
     var shortDate: String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withFullDate]
-        guard let d = parser.date(from: date) else { return date }
-        return d.formatted(.dateTime.month(.abbreviated).day())
+        DateParsing.format(date, style: .dateTime.month(.abbreviated).day())
     }
 }
 
@@ -74,10 +84,7 @@ struct NextGame: Codable, Hashable {
     let venue: String?
 
     var shortDate: String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withFullDate]
-        guard let d = parser.date(from: date) else { return date }
-        return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        DateParsing.format(date, style: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
 
     var label: String { "\(home ? "vs" : "@") \(opp) · \(shortDate)" }
@@ -87,6 +94,7 @@ struct Player: Codable, Identifiable, Hashable {
     let id: Int
     let name: String
     let team: String
+    let injuryStatus: String?
     let nextGame: NextGame?
     let projection: [String: QuantileSet]
     let recent: [GameLine]          // most recent first
@@ -98,6 +106,12 @@ struct Player: Codable, Identifiable, Hashable {
         let values = recent.compactMap { $0.value(stat) }
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)
+    }
+
+    var recentMinutesAverage: Double? {
+        let mins = recent.compactMap(\.min)
+        guard !mins.isEmpty else { return nil }
+        return mins.reduce(0, +) / Double(mins.count)
     }
 }
 
@@ -126,10 +140,7 @@ struct Game: Identifiable, Hashable {
     var title: String { "\(away) @ \(home)" }
 
     var shortDate: String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withFullDate]
-        guard let d = parser.date(from: date) else { return date }
-        return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        DateParsing.format(date, style: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
 
     func players(for team: String) -> [Player] {

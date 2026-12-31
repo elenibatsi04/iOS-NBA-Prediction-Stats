@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-
 @Observable
 @MainActor
 final class PredictionStore {
@@ -32,14 +31,20 @@ final class PredictionStore {
     func loadLocal() {
         var candidates: [PredictionFile] = []
 
-        if let data = try? Data(contentsOf: Self.cacheURL),
-           let cached = try? Self.decode(data) {
-            candidates.append(cached)
+        if let data = try? Data(contentsOf: Self.cacheURL) {
+            do {
+                candidates.append(try Self.decode(data))
+            } catch {
+                print("[PredictionStore] Cache decode error:", error)
+            }
         }
         if let url = Bundle.main.url(forResource: "predictions", withExtension: "json"),
-           let data = try? Data(contentsOf: url),
-           let bundled = try? Self.decode(data) {
-            candidates.append(bundled)
+           let data = try? Data(contentsOf: url) {
+            do {
+                candidates.append(try Self.decode(data))
+            } catch {
+                print("[PredictionStore] Bundle decode error:", error)
+            }
         }
         file = candidates.max(by: { $0.generatedAt < $1.generatedAt })
     }
@@ -62,12 +67,19 @@ final class PredictionStore {
         defer { isRefreshing = false }
 
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.timeoutInterval = 15
+
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 statusMessage = "Server returned an error."
                 return
             }
-            let downloaded = try Self.decode(data)
+
+            let downloaded = try await Task.detached(priority: .userInitiated) {
+                try Self.decode(data)
+            }.value
+
             try data.write(to: Self.cacheURL, options: .atomic)
             if downloaded.generatedAt >= (file?.generatedAt ?? .distantPast) {
                 file = downloaded

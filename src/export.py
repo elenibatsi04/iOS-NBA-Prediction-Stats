@@ -1,15 +1,15 @@
 """Export next-game projections for every active rotation player to JSON.
 
-Each player is projected against his team's next scheduled opponent and venue,
-taken from the NBA schedule. The iOS app reads this file.
-
-    python -m src.export               # games in the next 7 days
-    python -m src.export --days 3
+Integrates the latest NBA injury report (if present in data/injuries/) to:
+  1. Exclude players confirmed OUT from tonight's projections,
+  2. Compute live MISSING_MIN per team from OUT rotation players, and
+  3. Attach injury_status ("Questionable", "Probable", "Doubtful") to active players.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,18 +17,45 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from .config import MODEL_DIR, QUANTILES, ROOT, TARGETS
+from .config import MIN_ROLL_MIN, MODEL_DIR, QUANTILES, ROOT, TARGETS
 from .data import load_logs
 from .features import build_features
 from .schedule import fetch_schedule, next_game_by_team, upcoming_games
 
 DEFAULT_OUT = ROOT / "ios" / "NBAStatPredictor" / "Resources" / "predictions.json"
+INJURY_DIR = ROOT / "data" / "injuries"
 RECENT_GAMES = 10
-ACTIVE_WINDOW_DAYS = 21
+ACTIVE_WINDOW_DAYS = 28
 ASSUMPTIONS = (
-    "Each player is projected for his team's next scheduled game, using the real opponent "
-    "and venue. Injuries, rest decisions and lineup news are not known to the model."
+    "Each player is projected for his team's next scheduled game using opponent, venue, "
+    "and confirmed teammate absences from the latest NBA injury report."
 )
+
+
+def _norm_name(name: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", str(name))
+    ascii_str = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(ascii_str.lower().replace(".", "").split())
+
+
+def _load_latest_injuries() -> pd.DataFrame:
+    if not INJURY_DIR.exists():
+        return pd.DataFrame()
+    csvs = sorted(INJURY_DIR.glob("*.csv"))
+    if not csvs:
+        return pd.DataFrame()
+    df = pd.read_csv(csvs[-1])
+    if "Player Name" not in df.columns or "Current Status" not in df.columns:
+        return pd.DataFrame()
+    # NBA injury reports format names as "Last, First" -> convert to "First Last"
+    def flip_name(raw: str) -> str:
+        parts = [p.strip() for p in str(raw).split(",", 1)]
+        return f"{parts[1]} {parts[0]}" if len(parts) == 2 else parts[0]
+
+    df = df.copy()
+    df["_norm_name"] = df["Player Name"].apply(lambda s: _norm_name(flip_name(s)))
+    df["_status"] = df["Current Status"].astype(str).str.strip()
+    return df
 
 
 def _pick_bundle(backend: str, bundle_path: Path | None) -> Path:
@@ -43,9 +70,12 @@ def _season_string(season_id: str) -> str:
     return f"{year}-{(year + 1) % 100:02d}"
 
 
-def _next_game_features(raw: pd.DataFrame, active: pd.DataFrame, next_games: dict):
-    """Append one placeholder 'future' game per active player, against his team's real next
-    opponent, and reuse build_features so the rolling windows include his latest real game."""
+def _next_game_features(
+    raw: pd.DataFrame,
+    active: pd.DataFrame,
+    next_games: dict,
+    live_missing_min: dict[str, float],
+):
     teams = active["TEAM_ABBREVIATION"].tolist()
     games = [next_games[t] for t in teams]
     fut = pd.DataFrame({
@@ -53,15 +83,23 @@ def _next_game_features(raw: pd.DataFrame, active: pd.DataFrame, next_games: dic
         "PLAYER_ID": active["PLAYER_ID"].values,
         "PLAYER_NAME": active["PLAYER_NAME"].values,
         "TEAM_ABBREVIATION": teams,
-        # Shared by every player on that side of the game, so team-level features line up
         "GAME_ID": ["FUTURE_" + g["game_id"] for g in games],
         "GAME_DATE": pd.to_datetime([g["date"] for g in games]),
-        "MATCHUP": [f"{t} vs. {g['opp']}" if g["home"] else f"{t} @ {g['opp']}"
-                    for t, g in zip(teams, games)],
+        "MATCHUP": [
+            f"{t} vs. {g['opp']}" if g["home"] else f"{t} @ {g['opp']}"
+            for t, g in zip(teams, games)
+        ],
     })
-    feats = build_features(pd.concat([raw, fut], ignore_index=True))
+    feats = build_features(pd.concat([raw, fut], ignore_index=True), include_missing_min=True)
     is_future = feats["GAME_ID"].str.startswith("FUTURE_")
-    return feats[~is_future], feats[is_future].copy()
+    real_feats = feats[~is_future]
+    fut_feats = feats[is_future].copy()
+
+    # Inject live missing minutes calculated from today's injury report
+    fut_feats["MISSING_MIN"] = (
+        fut_feats["TEAM_ABBREVIATION"].map(live_missing_min).fillna(0.0)
+    )
+    return real_feats, fut_feats
 
 
 def build_payload(backend: str, bundle_path: Path | None, days: int) -> dict:
@@ -89,27 +127,57 @@ def build_payload(backend: str, bundle_path: Path | None, days: int) -> dict:
     if unknown:
         raise SystemExit(f"Schedule team codes not found in your game logs: {sorted(unknown)}")
 
-    last_game = raw.sort_values("GAME_DATE").groupby("PLAYER_ID").tail(1)
-    active = last_game[
-        (last_game["GAME_DATE"] >= last_date - pd.Timedelta(days=ACTIVE_WINDOW_DAYS))
-        & last_game["TEAM_ABBREVIATION"].isin(next_games)
+    # Compute each player's recent 10-game minutes so we can calculate live MISSING_MIN
+    recent_mins = (
+        raw.sort_values("GAME_DATE")
+        .groupby("PLAYER_ID")["MIN"]
+        .apply(lambda s: s.tail(10).mean())
+    )
+
+    last_game = raw.sort_values("GAME_DATE").groupby("PLAYER_ID").tail(1).copy()
+    last_game["_min_10"] = last_game["PLAYER_ID"].map(recent_mins)
+    last_game["_norm_name"] = last_game["PLAYER_NAME"].apply(_norm_name)
+
+    inj_df = _load_latest_injuries()
+    status_by_name = (
+        dict(zip(inj_df["_norm_name"], inj_df["_status"])) if not inj_df.empty else {}
+    )
+    last_game["_injury_status"] = last_game["_norm_name"].map(status_by_name)
+
+    # Calculate live MISSING_MIN per team from rotation players marked "Out"
+    out_rotation = last_game[
+        (last_game["_injury_status"].str.lower() == "out")
+        & (last_game["_min_10"] >= MIN_ROLL_MIN)
+        & (last_game["GAME_DATE"] >= last_date - pd.DateOffset(days=30))
     ]
+    live_missing_min = out_rotation.groupby("TEAM_ABBREVIATION")["_min_10"].sum().to_dict()
 
-    real, fut = _next_game_features(raw, active, next_games)
+    # Keep active players who are not ruled Out
+    active = last_game[
+        (last_game["GAME_DATE"] >= last_date - pd.DateOffset(days=ACTIVE_WINDOW_DAYS))
+        & last_game["TEAM_ABBREVIATION"].isin(next_games)
+        & (last_game["_injury_status"].fillna("").str.lower() != "out")
+    ]
+    status_by_pid = dict(zip(active["PLAYER_ID"], active["_injury_status"]))
 
-    # Early in a season a team may have too few games for an opponent baseline: use the league average.
+    real, fut = _next_game_features(raw, active, next_games, live_missing_min)
+
     opp_cols = [c for c in fut.columns if c.startswith("OPP_") and c.endswith("_ALLOWED_15")]
-    recent_real = real[real["GAME_DATE"] >= last_date - pd.Timedelta(days=30)]
+    recent_real = real[real["GAME_DATE"] >= last_date - pd.DateOffset(days=30)]
     for c in opp_cols:
         fut[c] = fut[c].fillna(recent_real[c].mean())
     if fut.empty:
         raise SystemExit("No rotation players found for the upcoming games.")
 
     cols = bundle["feature_cols"]
+    for c in cols:
+        if c not in fut.columns:
+            fut[c] = 0.0
+
     X = fut[cols]
     proj = {
         t: np.sort(np.column_stack([bundle["models"][t][q].predict(X) for q in QUANTILES]), axis=1)
-        for t in TARGETS  # sort fixes quantile crossing
+        for t in TARGETS
     }
 
     ids = set(fut["PLAYER_ID"])
@@ -121,7 +189,7 @@ def build_payload(backend: str, bundle_path: Path | None, days: int) -> dict:
         .sort_values("GAME_DATE", ascending=False)
     )
     opp = recent["MATCHUP"].str.extract(r"(?:vs\.|@)\s+([A-Z]{3})")[0]
-    recent = recent.assign(_opp=opp, _home=recent["MATCHUP"].str.contains("vs."))
+    recent = recent.assign(_opp=opp, _home=recent["MATCHUP"].str.contains(r"vs\.", na=False))
     recent_by_player = {pid: g for pid, g in recent.groupby("PLAYER_ID")}
 
     players = []
@@ -146,13 +214,18 @@ def build_payload(backend: str, bundle_path: Path | None, days: int) -> dict:
                 "min": round(float(g["MIN"]), 1) if pd.notna(g["MIN"]) else None,
                 "stats": stats,
             })
+
+        inj_status = status_by_pid.get(pid)
         players.append({
             "id": pid,
             "name": row["PLAYER_NAME"],
             "team": row["TEAM_ABBREVIATION"],
+            "injury_status": inj_status if pd.notna(inj_status) else None,
             "next_game": {
-                "date": game["date"], "opp": game["opp"],
-                "home": game["home"], "venue": game["arena"],
+                "date": game["date"],
+                "opp": game["opp"],
+                "home": game["home"],
+                "venue": game["arena"],
             },
             "projection": projection,
             "recent": recent_lines,
