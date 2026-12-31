@@ -26,6 +26,7 @@ def evaluate(backend: str = "sklearn") -> None:
         empirical_cov = float(np.mean(in_interval))
         avg_width = float(np.mean(q_map[0.9] - q_map[0.1]))
         pinball_50 = mean_pinball_loss(y_true, q_map[0.5], alpha=0.5)
+        last10_mae = mean_absolute_error(y_true, val_df[f"{target}_ROLL_10"])
 
         rows.append({
             "Target": target,
@@ -34,6 +35,8 @@ def evaluate(backend: str = "sklearn") -> None:
             f"Target_Cov ({COVERAGE:.0%})": COVERAGE,
             "Empirical_Cov": round(empirical_cov, 3),
             "Mean_80_Width": round(avg_width, 2),
+            "Last10_MAE": round(last10_mae, 3),
+            "Gain_vs_Last10_%": round((1 - mae / last10_mae) * 100, 1),
         })
 
     report = pd.DataFrame(rows)

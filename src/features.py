@@ -30,6 +30,12 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
         )
         df = pd.concat([df, rolled], axis=1)
 
+    team_fga = df.groupby(["GAME_ID", "TEAM_ABBREVIATION"])["FGA"].transform("sum")
+    share = df["FGA"] / team_fga.replace(0, np.nan)
+    df["FGA_SHARE_ROLL_10"] = share.groupby(df["PLAYER_ID"]).transform(
+        lambda g: g.shift(1).rolling(10, min_periods=1).mean()
+    )
+
     for stat in TARGETS:
         df[f"{stat}_PER_MIN_10"] = df[f"{stat}_ROLL_10"] / df["MIN_ROLL_10"].replace(0, np.nan)
 
