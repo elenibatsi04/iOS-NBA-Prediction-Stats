@@ -10,3 +10,4 @@ ios/*.xcodeproj/
 ios/build/
 xcuserdata/
 *.pyc
+.venv/
