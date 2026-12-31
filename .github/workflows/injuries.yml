@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: "45 18,19,20,21,0,2 * * *"
       timezone: "Europe/Athens"
-  workflow_dispatch: 
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   injuries:
-    # Runs on your Mac, like the daily refresh
     runs-on: self-hosted
     timeout-minutes: 15
 
@@ -27,11 +26,20 @@ jobs:
 
       - name: Set up virtual environment
         run: |
-          python3 -m venv .venv
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          PYTHON_BIN=$(command -v python3.12 || command -v python3.11 || command -v python3.10 || command -v python3)
+          echo "Using Python: $PYTHON_BIN ($($PYTHON_BIN --version))"
+          # Recreate .venv if it doesn't exist or was built with Python < 3.10
+          if [ ! -d ".venv" ] || ! .venv/bin/python -c 'import sys; assert sys.version_info >= (3, 10)' 2>/dev/null; then
+            rm -rf .venv
+            "$PYTHON_BIN" -m venv .venv
+          fi
           .venv/bin/pip install --quiet -r requirements.txt nbainjuries
 
       - name: Download injury report
-        run: .venv/bin/python -m src.injuries
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          .venv/bin/python -m src.injuries
 
       - name: Commit and push
         run: |
