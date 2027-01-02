@@ -45,6 +45,7 @@ jobs:
 
       - name: Commit and push
         run: |
+          git rebase --abort 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           [ -d data/injuries ] && git add data/injuries
@@ -53,6 +54,6 @@ jobs:
             echo "No new report."
           else
             git commit -m "Injury report $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
-            git pull --no-edit --rebase origin main
-            git push
+            git pull --no-edit --rebase -X theirs origin main
+            git push origin main
           fi
