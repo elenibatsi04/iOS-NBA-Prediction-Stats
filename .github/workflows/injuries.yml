@@ -36,6 +36,11 @@ jobs:
         run: |
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
           .venv/bin/python -m src.injuries
+          if [ ! -f "models/sklearn/quantile_bundle.joblib" ]; then
+            .venv/bin/python -m src.data
+            .venv/bin/python -m src.features
+            .venv/bin/python -m src.train
+          fi
           .venv/bin/python -m src.export
 
       - name: Commit and push
