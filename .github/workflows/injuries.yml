@@ -24,11 +24,20 @@ jobs:
         with:
           clean: false
 
+      - name: Sync runner branch to origin/main
+        run: |
+          git rebase --abort 2>/dev/null || true
+          git merge --abort 2>/dev/null || true
+          git fetch origin main
+          git reset --hard origin/main
+
       - name: Set up virtual environment
         run: |
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-          rm -rf .venv
-          /opt/homebrew/bin/python3.12 -m venv .venv
+          if [ ! -d ".venv" ] || ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
+            rm -rf .venv
+            /opt/homebrew/bin/python3.12 -m venv .venv
+          fi
           .venv/bin/python -m pip install --upgrade pip --quiet
           .venv/bin/python -m pip install --quiet -r requirements.txt nbainjuries
 
@@ -45,7 +54,6 @@ jobs:
 
       - name: Commit and push
         run: |
-          git rebase --abort 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           [ -d data/injuries ] && git add data/injuries
